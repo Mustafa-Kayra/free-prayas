@@ -9,9 +9,21 @@
 //   - 401 code CHAT_SESSION_EXPIRED-> new chat-session needed.
 
 const BASE_URL = process.env.PRAYAS_BASE_URL || "https://api.prayas.click";
+// Browser-identical headers: the upstream auto-blocks accounts whose
+// requests look like automation (it fingerprints User-Agent and friends).
+const BROWSER_UA =
+  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36";
 const WEB_CLIENT_HEADERS = {
   "X-Prayas-Client": "web-chat-v1",
   "X-Requested-With": "PrayasChat",
+  "User-Agent": BROWSER_UA,
+  Accept: "*/*",
+  "Accept-Language": "en-US,en;q=0.9",
+  Origin: BASE_URL,
+  Referer: `${BASE_URL}/chat`,
+  "sec-fetch-site": "same-origin",
+  "sec-fetch-mode": "cors",
+  "sec-fetch-dest": "empty",
 };
 
 let firebaseKeyCache = process.env.FIREBASE_API_KEY || null;
@@ -197,15 +209,16 @@ export class PrayasChat {
         Authorization: `Bearer ${idToken}`,
       },
     });
-    if (!res.ok || !json || !json.token) {
+    const token = json.sessionToken || json.token;
+    if (!res.ok || !json || !token) {
       const msg = json?.error || `HTTP ${res.status}`;
       throw new PrayasError(`chat-session failed: ${msg}`, {
         status: res.status,
-        code: "session_failed",
+        code: json?.code || "session_failed",
         upstream: json,
       });
     }
-    this.sessionToken = json.token;
+    this.sessionToken = token;
     this.lastSessionMeta = json;
     return json;
   }
