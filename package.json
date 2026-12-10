@@ -1,0 +1,1 @@
+{"name": "free-prayas-api", "version": "1.0.0", "description": "OpenAI-compatible API gateway in front of the api.prayas.click/chat models", "type": "module", "main": "src/server.js", "scripts": {"start": "node src/server.js"}, "engines": {"node": ">=18"}, "license": "MIT"}
