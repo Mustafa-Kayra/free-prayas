@@ -79,19 +79,30 @@ function normalizeContent(content) {
   return String(content ?? "");
 }
 
-/** Discover endpoint ids advertised by the session response, if any. */
+/** OpenAI model list: default endpoint + every chatEndpoints entry. */
 async function getModels() {
-  const models = [{ id: DEFAULT_MODEL_ID, object: "model", owned_by: "prayas-chat" }];
+  const models = [
+    {
+      id: DEFAULT_MODEL_ID,
+      object: "model",
+      owned_by: "prayas-chat",
+      name: "Default (Gemma 4)",
+    },
+  ];
   try {
-    const meta = await chat.newSession();
-    const endpoints = Array.isArray(meta?.endpoints) ? meta.endpoints : [];
-    for (const ep of endpoints) {
-      const id = ep?.id || ep?.endpointId;
-      if (id) models.push({ id, object: "model", owned_by: "prayas-chat" });
+    for (const ep of await chat.listEndpoints()) {
+      models.push({
+        id: ep.id,
+        object: "model",
+        owned_by: "prayas-chat",
+        name: ep.name,
+        model: ep.model,
+        model_label: ep.modelLabel,
+        web_search: ep.webSearch,
+      });
     }
-  } catch (err) {
-    // Session init may legitimately fail before credentials exist; report
-    // the default model plus any configured overrides regardless.
+  } catch {
+    /* endpoint discovery is best-effort; default stays available */
   }
   for (const id of EXTRA_MODELS) {
     if (!models.some((m) => m.id === id)) {
@@ -146,7 +157,12 @@ async function handleChatCompletions(req, res) {
   }
 
   const modelId = typeof body.model === "string" && body.model ? body.model : DEFAULT_MODEL_ID;
-  const endpointId = modelId === DEFAULT_MODEL_ID ? null : modelId;
+  let endpointId;
+  try {
+    endpointId = await chat.resolveEndpointId(modelId);
+  } catch (err) {
+    endpointId = modelId === DEFAULT_MODEL_ID ? null : modelId;
+  }
   const wantsStream = Boolean(body.stream);
   const id = "chatcmpl-" + crypto.randomUUID();
   const created = Math.floor(Date.now() / 1000);

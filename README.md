@@ -58,12 +58,14 @@ print(r.choices[0].message.content)
 
 | Route | Description |
 | --- | --- |
-| `GET /v1/models` | OpenAI model list (`default` = the playground's Gemma 4 endpoint, plus any endpoint ids discovered from the session or `PRAYAS_MODELS`) |
+| `GET /v1/models` | OpenAI model list: `default` (the built-in Gemma 4 endpoint) plus every model in the site's `chatEndpoints` catalog, discovered live via the account's Firebase auth (cached 10 min) |
 | `POST /v1/chat/completions` | Chat completions, `stream: true` (SSE) and `stream: false` |
 | `GET /healthz` | Liveness + whether upstream credentials are configured |
 
-Model selection: `"default"` uses the playground's default endpoint. Any other
-model string is forwarded as the upstream `endpointId`.
+Model selection accepts any of: `default`, a Firestore endpoint id
+(`ep_…`), the endpoint display name (`Kalki`), or the underlying model string
+(`gpt-6.2-astra`) — resolved case-insensitively, unknown strings are forwarded
+as raw endpoint ids.
 
 ## Known limitations
 
@@ -72,7 +74,8 @@ model string is forwarded as the upstream `endpointId`.
 - Non-OpenAI roles (`tool`, `function`) are rejected; the upstream protocol
   only supports system/user/assistant.
 - One account = one session pool; heavy parallel use may hit the playground's
-  per-account token quota (upstream returns `TEMP_TOKEN_LIMIT_BLOCKED`, which
-  surfaces as a 403-style upstream error).
-- `/v1/models` can only enumerate endpoints the chat-session response
-  advertises; anything else must be listed in `PRAYAS_MODELS`.
+  per-account token quota (1M tokens / 24h per account; upstream returns
+  `TEMP_TOKEN_LIMIT_BLOCKED`, which surfaces as an upstream error).
+- Upstream auto-blocks accounts that look like automation; the client sends
+  browser-identical headers. Non-browser tools pointed at the *upstream*
+  directly will get accounts blocked — use this gateway instead.

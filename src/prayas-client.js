@@ -9,6 +9,11 @@
 //   - 401 code CHAT_SESSION_EXPIRED-> new chat-session needed.
 
 const BASE_URL = process.env.PRAYAS_BASE_URL || "https://api.prayas.click";
+const FIREBASE_PROJECT_ID =
+  process.env.FIREBASE_PROJECT_ID || "studio-5430581561-8677c";
+const FIRESTORE_DATABASE_ID =
+  process.env.FIRESTORE_DATABASE_ID ||
+  "ai-studio-prayascode-af04c9e7-2f8d-4dd8-ac81-4d45fdbb7b27";
 // Browser-identical headers: the upstream auto-blocks accounts whose
 // requests look like automation (it fingerprints User-Agent and friends).
 const BROWSER_UA =
@@ -197,6 +202,9 @@ export class PrayasChat {
     this.auth = auth;
     this.sessionToken = null;
     this.sessionStorePath = sessionStorePath;
+    this.endpointsCache = null;
+    this.endpointsCacheUntil = 0;
+    this.uid = null;
   }
 
   async newSession() {
@@ -226,6 +234,100 @@ export class PrayasChat {
   async ensureSession() {
     if (!this.sessionToken) await this.newSession();
     return this.sessionToken;
+  }
+
+  /**
+   * List the chat playground's models: the site stores them in the Firestore
+   * `chatEndpoints` collection (internal ones + the account's own). Cached
+   * for 10 minutes.
+   */
+  async listEndpoints(force = false) {
+    if (!force && this.endpointsCache && Date.now() < this.endpointsCacheUntil) {
+      return this.endpointsCache;
+    }
+    const idToken = await this.auth.ensureIdToken();
+    const url = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/${FIRESTORE_DATABASE_ID}/documents:runQuery`;
+    const uid = await this.getUid(idToken);
+    const runQuery = (fieldFilter) =>
+      fetchJson(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${idToken}` },
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId: "chatEndpoints" }],
+            where: { fieldFilter },
+            limit: 100,
+          },
+        }),
+      });
+    const [, internal, own] = await Promise.all([
+      null,
+      runQuery({
+        field: { fieldPath: "isInternal" },
+        op: "EQUAL",
+        value: { booleanValue: true },
+      }).catch(() => null),
+      uid
+        ? runQuery({
+            field: { fieldPath: "userId" },
+            op: "EQUAL",
+            value: { stringValue: uid },
+          }).catch(() => null)
+        : Promise.resolve(null),
+    ]);
+    const endpoints = new Map();
+    for (const result of [...(internal?.json || []), ...(own?.json || [])]) {
+      const doc = result?.document;
+      if (!doc) continue;
+      const f = doc.fields || {};
+      const id = doc.name?.split("/").pop();
+      if (!id) continue;
+      const val = (v) => v?.stringValue ?? v?.booleanValue ?? "";
+      endpoints.set(id, {
+        id,
+        name: val(f.name) || id,
+        model: val(f.model),
+        modelLabel: val(f.modelLabel),
+        webSearch: Boolean(f.webSearchEnabled?.booleanValue),
+      });
+    }
+    this.endpointsCache = [...endpoints.values()];
+    this.endpointsCacheUntil = Date.now() + 10 * 60 * 1000;
+    return this.endpointsCache;
+  }
+
+  /** Resolve the Firebase auth UID from the current ID token. */
+  async getUid(idToken) {
+    if (this.uid) return this.uid;
+    try {
+      const payload = JSON.parse(
+        Buffer.from(idToken.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"), "base64").toString()
+      );
+      this.uid = payload.user_id || payload.sub || null;
+    } catch {
+      this.uid = null;
+    }
+    return this.uid;
+  }
+
+  /** Map an OpenAI model string to an upstream endpointId (null = default). */
+  async resolveEndpointId(model) {
+    if (!model || model === "default") return null;
+    const key = String(model).toLowerCase();
+    try {
+      const endpoints = await this.listEndpoints();
+      const hit = endpoints.find(
+        (e) =>
+          e.id.toLowerCase() === key ||
+          e.name.toLowerCase() === key ||
+          e.model.toLowerCase() === key ||
+          e.modelLabel.toLowerCase() === key
+      );
+      if (hit) return hit.id;
+    } catch {
+      /* fall through: treat the string as a raw endpoint id */
+    }
+    return model;
   }
 
   /**
